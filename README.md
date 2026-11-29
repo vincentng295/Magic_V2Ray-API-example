@@ -1,12 +1,14 @@
 # magic-dns-rewrite
 
-An example Android app for the **connect API (level 2) of [Magic V2Ray](https://github.com/vincentng295/Magic_V2Ray)**.
+An example Android app for the **connect API (levels 2 and 3) of [Magic V2Ray](https://github.com/vincentng295/Magic_V2Ray)**.
 
 It asks Magic V2Ray for a temporary session that
 
 - keeps using **the node Magic V2Ray is connected to right now**, or **`freedom://localhost`** (the built-in "no proxy"
   node) when nothing is connected, and
 - turns **Hijack DNS on** and sets the **Proxy DNS to `https://9.9.9.9/dns-query`** (Quad9 over HTTPS).
+
+Level 3 adds a second flow, **Magic AdBlock** (see [API level 3: Magic AdBlock](#api-level-3-magic-adblock)).
 
 There is **no local proxy any more**: the old version ran a SOCKS5 server and rewrote port 53 to 9.9.9.9. Now Xray's own
 DNS module does that job, and the app only talks to Magic V2Ray (it needs no permission and no network of its own).
@@ -57,10 +59,39 @@ See full details of the API in [overrides_api.md](./overrides_api.md).
 
 | Button | Call | Notes |
 |---|---|---|
-| Connect (intent) | `startActivity` with action `com.huskydg.magicv2ray.action.CONNECT` and extras `uri`, `name`, `overrides` | Android tells Magic V2Ray which app called it, so `nodeid://` works. A request **with overrides is always confirmed**, even for an app marked *Always trust* |
+| Connect (intent) | `startActivity` with action `com.huskydg.magicv2ray.action.CONNECT` and extras `uri`, `name`, `overrides` | Android tells Magic V2Ray which app called it, so `nodeid://` works. A request with overrides is confirmed, unless the user set this app to *Always allow* (then changed overrides are not asked again) |
 | Connect (deep link) | `magicv2ray://connect?uri=<urlencoded>&name=<name>&overrides=<base64url>` | Works for websites too, but is always confirmed and refuses `nodeid://`: the app then sends no `uri` and the selected node is kept |
 
 Disconnecting is `com.huskydg.magicv2ray.action.DISCONNECT` or `magicv2ray://disconnect`.
+
+## API level 3: Magic AdBlock
+
+The third button sends a **block list** as one routing rule, in a **file**, for the length of the session:
+
+```json
+{ "routing": { "mode": "prepend", "rules": [ { "domain": ["domain:doubleclick.net", "domain:adnxs.com", "..."],
+                                                "outboundTag": "block", "remarks": "Magic AdBlock" } ] } }
+```
+
+What it shows of level 3:
+
+- **No limit on rules, `domain` as an array.** A real block list has tens of thousands of domains; 60,000 of them are
+  about 2 MB of JSON (checked by `tests/BlockListOverridesTest.java`), far over the 256 KB of the `overrides` text.
+- **`overridesUri`.** The JSON is written to `cache/overrides/adblock.json` and shared as a `content://` URI through a
+  `FileProvider` (`res/xml/file_paths.xml`, the `<provider>` in the manifest). `MagicV2Ray.connectWithFiles` puts that
+  URI in the intent's `ClipData` with `FLAG_GRANT_READ_URI_PERMISSION`; without the grant Magic V2Ray refuses it. The file
+  replaces the `overrides` extra, so this request carries no DNS overrides.
+- **Intent only.** A deep link or a shell cannot grant a URI, so the button has no link variant.
+- **Level check.** The app tests `Info.supportsOverridesFile()` (`api.level >= 3` and feature `overrides_uri`) first: an
+  older Magic V2Ray would ignore the extra and connect with no block list at all.
+- The node is chosen exactly as for the DNS button (the node in use, else `freedom://localhost`).
+
+The list is `app/src/main/assets/blocklist.txt` (hosts file lines, plain domains or `||domain^`; a small sample). Put a real
+list there, e.g. a hosts file from [StevenBlack/hosts](https://github.com/StevenBlack/hosts), and rebuild.
+
+Other level 3 parts that `MagicV2Ray.java` already supports on the client side: custom `.dat` files (`Asset`, `assets`
+extra) and the `Info.limit(...)` readout. `policygroup://`, `process`, `sourceIP` and `sourcePort` are described in
+[overrides_api.md](./overrides_api.md#7-api-level-3-apps-only).
 
 ## Knowing when Magic V2Ray disconnects
 
@@ -78,14 +109,16 @@ or an AI assistant, can reuse the client in a different app.
 
 ## Usage
 
-1. Install a Magic V2Ray with API level 2 (`api.features` has `nodes` and `connect_freedom`) and this app.
+1. Install a Magic V2Ray with API level 2 (`api.features` has `nodes` and `connect_freedom`; level 3 with `overrides_uri` for the block list) and this app.
 2. Open this app and tap **Connect (intent)**. The first time, allow it to read your nodes in Magic V2Ray.
 3. Confirm the session in Magic V2Ray. The log shows the choice, e.g. `active node: selected "My server" -> nodeid://k3x...`
    or `active node: not connected -> freedom://localhost`.
-4. Tap **Disconnect** when you are done, or disconnect inside Magic V2Ray.
+4. For the block list, tap **Connect + block list (API 3, file)** instead. The log shows how many domains were read and the size of the file.
+5. Tap **Disconnect** when you are done, or disconnect inside Magic V2Ray.
 
 ### Things to know
 
+- **Level 3 for the block list.** Magic V2Ray older than level 3 has no `overrides_uri`: the button logs that and sends nothing.
 - **Level 2 for the node choice.** An older Magic V2Ray (level 0 or 1) cannot say which node is in use: the app falls back
   as described above. One without `overrides` ignores the extra and connects with its own settings.
 - **`freedom://localhost`** is Xray as a pure router: nothing goes through a proxy, your routing rules still apply, and the
@@ -105,6 +138,8 @@ or an AI assistant, can reuse the client in a different app.
 
 The project has no Gradle wrapper; open it in Android Studio, or run `gradle wrapper` once to create one.
 
+The project now depends on `androidx.core` (only for `FileProvider`), so `gradle.properties` has `android.useAndroidX=true`.
+
 **Signing.** Set `EX_KEYSTORE`, `EX_KEYSTORE_PASSWORD`, `EX_KEY_ALIAS` and `EX_KEY_PASSWORD` to sign with your own key;
 otherwise the debug key is used so the APK still installs.
 
@@ -118,9 +153,11 @@ the APK is signed with the debug key.
 |---|---|
 | `MagicV2Ray.java` | The whole client of the API: connect (`uri` optional, `overrides`) / disconnect, info, state, active node + node access request, state-event listener; documented for reuse |
 | `NodePicker.java` | The node choice: the connected node, else `freedom://localhost`; the fallback without permission; no Android dependency |
+| `BlockListOverrides.java` | The level 3 `overrides` JSON: a block list as one prepended `block` rule, parser for hosts / plain / `||domain^` lines, streamed to a `Writer`; no Android dependency |
 | `DnsOverrides.java` | The `overrides` JSON: Hijack DNS on, Proxy DNS `https://9.9.9.9/dns-query`; no Android dependency |
 | `MainActivity.java` | Shows Magic V2Ray's info, resolves the node (asking for permission once), calls Magic V2Ray with the overrides, logs state events |
 | `tests/NodePickerTest.java` | Host-side tests of the node choice, run by `./build.sh --test` and by CI |
+| `tests/BlockListOverridesTest.java` | Host-side tests of the line parser, the exact JSON, and that 60,000 domains need the file |
 | `tests/DnsOverridesTest.java` | Host-side check of the overrides JSON (balanced, exact keys, nothing else) |
 
 ## License

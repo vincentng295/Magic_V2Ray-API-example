@@ -38,3 +38,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // Only for FileProvider (API level 3: the overrides file is shared with Magic V2Ray as a content:// URI).
+    implementation 'androidx.core:core:1.13.1'
+}

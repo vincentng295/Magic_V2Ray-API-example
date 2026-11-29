@@ -3,6 +3,7 @@ package com.example.magicv2raydeeplink;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -13,13 +14,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
 
+import androidx.core.content.FileProvider;
+
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 
 /**
- * THE WHOLE CLIENT SIDE of the Magic V2Ray external API (level 2), in one file. Copy this class into your own app.
+ * THE WHOLE CLIENT SIDE of the Magic V2Ray external API (levels 2 and 3), in one file. Copy this class into your own app.
  * (Everything an AI assistant or another developer needs to call the API is described here.)
  *
  * <h2>What Magic V2Ray offers</h2>
@@ -37,7 +42,20 @@ import java.nio.charset.StandardCharsets;
  *  6. Which node is in     ContentProvider call "getActiveNode" (API level 2)       first time: the user
  *     use?                 + startActivityForResult REQUEST_NODE_ACCESS             grants access
  *  7. Special connect uris freedom://localhost, nodeid://&lt;id&gt;, chain://...  (API level 2)
+ *  8. Overrides in a file  extra overridesUri = content:// of a JSON file, instead   yes: the user confirms
+ *     (no size/count limit) of the overrides text; rules / hosts are unlimited        (API level 3, apps only)
+ *  9. Custom .dat files    extra assets = [{name, uri}] : geoip.dat / geosite.dat /   yes (API level 3,
+ *                          ext:*.dat for the length of the session                    apps only)
+ * 10. Policy group node    uri policygroup://localhost/?type=..&amp;members=...          yes (API level 3)
  * </pre>
+ *
+ * <h2>Level 3 in one paragraph</h2>
+ * {@code api.level >= 3} (feature {@link #FEATURE_OVERRIDES_URI}, {@link #FEATURE_CUSTOM_ASSETS} ...) lifts the old
+ * limits on {@code routing.rules} / {@code hosts.entries}, lets a rule carry {@code sourceIP}, {@code sourcePort} and
+ * {@code process}, and lets the overrides and the .dat files travel as {@code content://} files. Files need a URI
+ * grant: every URI must be in the intent's {@code ClipData} with {@code FLAG_GRANT_READ_URI_PERMISSION}
+ * ({@link #connectWithFiles} does that). A deep link or a shell cannot grant URIs, so files work with an intent
+ * (or a broadcast) only. {@code overridesUri} replaces the {@code overrides} extra.
  *
  * <h2>The rules you must know</h2>
  * <ol>
@@ -119,6 +137,15 @@ final class MagicV2Ray {
     static final String FEATURE_NODE_ACCESS_REQUEST = "node_access_request";
     static final String FEATURE_CONNECT_FREEDOM = "connect_freedom";
     static final String FEATURE_CONNECT_NODEID = "connect_nodeid";
+    /** API level 3. */
+    static final String FEATURE_OVERRIDES_UNLIMITED = "overrides_unlimited";
+    static final String FEATURE_OVERRIDES_URI = "overrides_uri";
+    static final String FEATURE_CUSTOM_ASSETS = "custom_assets";
+    static final String FEATURE_CONNECT_POLICYGROUP = "connect_policygroup";
+
+    /** Extras of the connect intent added by API level 3. */
+    static final String EXTRA_OVERRIDES_URI = "overridesUri";
+    static final String EXTRA_ASSETS = "assets";
 
     private MagicV2Ray() {
     }
@@ -160,6 +187,32 @@ final class MagicV2Ray {
                 if (feature.equals(f.optString(i))) return true;
             }
             return false;
+        }
+
+        /** True when overrides may travel as a file: API level 3 and feature {@code overrides_uri}. */
+        boolean supportsOverridesFile() {
+            return apiLevel >= 3 && has(FEATURE_OVERRIDES_URI);
+        }
+
+        /** {@code api.limits.<key>} of the answer (e.g. {@code overridesFileBytes}, {@code assetFiles}), "" if unknown. */
+        String limit(String key) {
+            JSONObject api = raw.optJSONObject("api");
+            JSONObject l = api == null ? null : api.optJSONObject("limits");
+            return l == null ? "" : l.optString(key);
+        }
+
+        /** One line about the level 3 features, e.g. "API 3: overridesUri (max 64 MB), assets, policygroup". */
+        String level3() {
+            if (apiLevel < 3) return "API level 3 features: not available";
+            long bytes = 0;
+            try {
+                bytes = Long.parseLong(limit("overridesFileBytes"));
+            } catch (NumberFormatException ignored) {
+                // keep 0: the limit is not shown
+            }
+            return "API level 3: overridesUri" + (bytes > 0 ? " (max " + bytes / (1024 * 1024) + " MB)" : "")
+                    + (has(FEATURE_CUSTOM_ASSETS) ? ", assets" : "")
+                    + (has(FEATURE_CONNECT_POLICYGROUP) ? ", policygroup" : "");
         }
 
         /** One line for a status label, e.g. "Magic V2Ray v2.5-alpha (API 1, root) - connected". */
@@ -431,6 +484,67 @@ final class MagicV2Ray {
                         Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING));
         if (uri != null && NodePicker.usableInLink(uri)) b.appendQueryParameter("uri", uri);   // the value is URL-encoded
         return start(a, new Intent(Intent.ACTION_VIEW, b.build()).setPackage(PKG));
+    }
+
+    // ------------------------------------------------------------------ 1b. connect with files (API level 3)
+
+    /** A custom geo database for the session: {@code name} is a bare file name ending in .dat, {@code uri} a content:// URI you own. */
+    static final class Asset {
+        final String name;
+        final Uri uri;
+
+        Asset(String name, Uri uri) {
+            this.name = name;
+            this.uri = uri;
+        }
+    }
+
+    /**
+     * {@code content://} URI of a file under this app's {@code cache/overrides/} folder (see res/xml/file_paths.xml),
+     * served by the FileProvider declared in the manifest. Magic V2Ray can open it only through the grant that
+     * {@link #connectWithFiles} puts on the intent.
+     */
+    static Uri shareFile(Context c, File f) {
+        return FileProvider.getUriForFile(c, c.getPackageName() + ".files", f);
+    }
+
+    /**
+     * Connect (API level 3) with the overrides in a file and/or custom .dat files. Magic V2Ray shows its confirmation
+     * (it lists each .dat file with its size and the start of its SHA-256), then reads the files; a deny, an error or
+     * a 10 minute timeout deletes its copy. Test {@link Info#supportsOverridesFile()} first: an older Magic V2Ray
+     * would ignore the extras and connect without them.
+     *
+     * @param uri            node: {@code nodeid://<id>}, a node link, {@code freedom://localhost} ... or {@code null} to keep the selected node
+     * @param overridesFile  content:// URI of a file with the same JSON as the {@code overrides} extra (it replaces that extra), or null
+     * @param assets         custom geoip.dat / geosite.dat / ext: files, may be empty. Files not sent keep the user's own
+     * @return false when nothing was given to send, or Magic V2Ray cannot be started
+     */
+    static boolean connectWithFiles(Activity a, String uri, String name, Uri overridesFile, Asset... assets) {
+        Intent i = new Intent(ACTION_CONNECT).setPackage(PKG).putExtra("name", name);
+        if (uri != null) i.putExtra("uri", uri);
+        // EVERY uri used in the extras must also be in the ClipData, or Magic V2Ray refuses it.
+        ClipData clip = null;
+        if (overridesFile != null) {
+            i.putExtra(EXTRA_OVERRIDES_URI, overridesFile.toString());
+            clip = ClipData.newRawUri("magicv2ray", overridesFile);
+        }
+        if (assets != null && assets.length > 0) {
+            JSONArray list = new JSONArray();
+            try {
+                for (Asset s : assets) {
+                    list.put(new JSONObject().put("name", s.name).put("uri", s.uri.toString()));
+                    if (clip == null) clip = ClipData.newRawUri("magicv2ray", s.uri);
+                    else clip.addItem(new ClipData.Item(s.uri));
+                }
+            } catch (JSONException e) {
+                return false;
+            }
+            i.putExtra(EXTRA_ASSETS, list.toString());
+        }
+        if (clip == null) return false;
+        i.setClipData(clip);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return start(a, i);
     }
 
     // ------------------------------------------------------------------ 2. disconnect

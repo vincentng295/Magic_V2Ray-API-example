@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files this app shares with Magic V2Ray (overridesUri / assets): only the "overrides" folder of the cache. -->
+<paths>
+    <cache-path name="overrides" path="overrides/" />
+</paths>

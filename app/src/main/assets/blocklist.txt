@@ -1,0 +1,16 @@
+# Sample block list for the Magic AdBlock example (hosts file format; plain domains and ||domain^ work too).
+# Replace it with a real one (tens of thousands of lines is fine with API level 3), e.g. a hosts file from
+# https://github.com/StevenBlack/hosts , and rebuild. Lines starting with # or ! are comments.
+0.0.0.0 doubleclick.net
+0.0.0.0 googlesyndication.com
+0.0.0.0 googleadservices.com
+0.0.0.0 adnxs.com
+0.0.0.0 adsrvr.org
+0.0.0.0 amazon-adsystem.com
+0.0.0.0 criteo.com
+0.0.0.0 moatads.com
+0.0.0.0 outbrain.com
+0.0.0.0 taboola.com
+0.0.0.0 pubmatic.com
+0.0.0.0 rubiconproject.com
+0.0.0.0 scorecardresearch.com

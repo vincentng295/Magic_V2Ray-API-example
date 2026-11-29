@@ -37,8 +37,8 @@ VERSION=$(sed -n "s/^[[:space:]]*versionName[[:space:]]*'\(.*\)'.*/\1/p" app/bui
 NAME="magic-dns-rewrite"
 
 # --------------------------------------------------------------------------- host tests
-# NodePicker and DnsOverrides have no Android dependency, so the node choice (connected node, else
-# freedom://localhost) and the overrides JSON are tested with a plain javac + java run.
+# NodePicker, DnsOverrides and BlockListOverrides have no Android dependency, so the node choice (connected node,
+# else freedom://localhost) and the overrides JSON are tested with a plain javac + java run.
 run_tests() {
     command -v javac >/dev/null || { echo "javac not found (JDK needed for the tests)" >&2; exit 1; }
     local pkg=app/src/main/java/com/example/magicv2raydeeplink
@@ -48,6 +48,8 @@ run_tests() {
     java -cp "$tmp" com.example.magicv2raydeeplink.NodePickerTest
     javac -Xlint:all -d "$tmp" "$pkg/DnsOverrides.java" tests/DnsOverridesTest.java
     java -cp "$tmp" com.example.magicv2raydeeplink.DnsOverridesTest
+    javac -Xlint:all -d "$tmp" "$pkg/BlockListOverrides.java" tests/BlockListOverridesTest.java
+    java -cp "$tmp" com.example.magicv2raydeeplink.BlockListOverridesTest
     rm -rf "$tmp"
 }
 

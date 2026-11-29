@@ -2,7 +2,9 @@
 
 Lets another app (or a web page) start a **temporary session**: connect to a node and/or change settings
 for the duration of that session only. The user's saved nodes, settings, exclude list and hosts are never
-modified. Source of truth: `ExternalSession.java` (`sanitizeOverrides`) and `external.js`.
+modified. This file summarises the **Control API of Magic V2Ray up to API level 3**; the source of truth is
+`docs/API.md` of the Magic V2Ray app (`ExternalSession.sanitizeOverrides`, `ExternalAssets`). Level 3 is described in
+section 7.
 
 ## 1. Ways to send a request
 
@@ -19,8 +21,10 @@ modified. Source of truth: `ExternalSession.java` (`sanitizeOverrides`) and `ext
 | `name` | string | Display name (status bar, notification, tile). Max 60 chars, control chars stripped. Display only, never trusted. |
 | `exclude` | string (`a,b;c`) or `String[]` | Packages to keep out of the VPN **for this session** (e.g. the caller itself). Max 8, must look like a package name. Not the same as `overrides.exclude` (see 3.3). |
 | `overrides` | JSON string (intent) / base64url JSON (deep link) | Setting overrides, described below. Max 256 KB decoded. |
+| `overridesUri` | string (`content://`) | **API level 3, apps only.** The same JSON as `overrides`, in a file (max 64 MB). Replaces the `overrides` extra. Needs a URI grant: see 7.2. |
+| `assets` | JSON array string | **API level 3, apps only.** Custom `.dat` databases `[{"name":"geosite.dat","uri":"content://..."}]`: see 7.3. |
 
-A request with neither a valid `uri` nor valid `overrides` is rejected.
+A request with neither a valid `uri` nor valid `overrides` (or `overridesUri`) is rejected.
 
 Deep link encoding: UTF-8 JSON → base64url, **no padding** (`URL_SAFE | NO_WRAP | NO_PADDING`).
 In an intent extra you may pass the raw JSON (string starting with `{`) instead.
@@ -32,6 +36,7 @@ In an intent extra you may pass the raw JSON (string starting with `{`) instead.
 | `freedom://localhost` | the built-in "no proxy" node: Xray as a pure router, every routing rule still applies |
 | `nodeid://<id>` | one of the user's own nodes. Only for a verified app (explicit intent, never a link or broadcast) that the user allowed to read nodes (either level). |
 | `chain://localhost/?hopList=<urlencode(JSON array of node uris)>` | a proxy chain of 2 to 16 hops; hops may be `nodeid://` too |
+| `policygroup://localhost/?type=<strategy>&members=<urlencode(JSON array of node uris)>` | **API level 3.** A group defined by the request: Xray balances between 2 to 256 members. `type`: `random` (default), `roundRobin`, `leastPing`, `leastLoad`. See 7.4. |
 
 Which node is in use right now (needs the user's permission, apps only):
 
@@ -145,7 +150,7 @@ The top-level `exclude` request parameter (section 1) is a separate, smaller lis
 | Key | Notes |
 |---|---|
 | `domainStrategy` | `AsIs` \| `IPIfNonMatch` \| `IPOnDemand` |
-| `rules` | Array, max 500 rules. |
+| `rules` | Array. Max 500 rules up to API level 2; **unlimited from level 3** (only the byte ceiling of the channel applies). |
 | `mode` | `"prepend"` = rules go before the user's rules; anything else = `"replace"` (**default**). Only used when `rules` is present. |
 
 Rule fields (all strings unless noted; control characters stripped):
@@ -153,8 +158,11 @@ Rule fields (all strings unless noted; control characters stripped):
 | Field | Max length | Notes |
 |---|---|---|
 | `outboundTag` | 16 | **Only `proxy`, `direct`, `block`.** A rule with any other tag (saved nodes, policy groups) is dropped: those belong to the user. |
-| `domain` | 4000 | Xray matcher syntax, e.g. `geosite:google`, `domain:example.com` |
-| `ip` | 4000 | e.g. `geoip:private`, CIDR |
+| `domain` | 4000 | Xray matcher syntax, e.g. `geosite:google`, `domain:example.com`. From level 3 also a **JSON array of strings** |
+| `ip` | 4000 | e.g. `geoip:private`, CIDR. From level 3 also a JSON array of strings |
+| `sourceIP` | | **Level 3.** Where the connection comes from: IPs / CIDRs, comma separated string or JSON array (e.g. the clients of your hotspot) |
+| `sourcePort` | | **Level 3.** A port or a range such as `1000-2000` |
+| `process` | | **Level 3.** Android package names (comma separated string or JSON array; `__unknown_apps__` matches apps Magic V2Ray cannot resolve). Resolved to UIDs on the device; a rule whose apps are not installed is dropped, never widened to all traffic |
 | `port` | 200 | |
 | `protocol` | 100 | |
 | `network` | 20 | |
@@ -165,7 +173,7 @@ Rule fields (all strings unless noted; control characters stripped):
 
 | Key | Notes |
 |---|---|
-| `entries` | Object `domain → IP` or `domain → [IP, ...]`. Max 2000 domains, max 8 IPs per domain. IPv4 and IPv6 allowed. Invalid domains / IPs are skipped. |
+| `entries` | Object `domain → IP` or `domain → [IP, ...]`. Max 2000 domains and 8 IPs per domain up to API level 2; **unlimited from level 3**. IPv4 and IPv6 allowed. Invalid domains / IPs are skipped. |
 | `mode` | `"merge"` = added on top of the user's hosts; anything else = `"replace"` (**default**: the user's hosts are not used during the session). |
 
 Domain pattern: `[A-Za-z0-9*_.-]{1,253}`.
@@ -179,9 +187,11 @@ Routing rules pointing at saved nodes or policy groups are also refused.
 
 - **A request is only a request.** It is parked and handed to the WebUI, which shows a confirmation (or a
   notification "tap to review" when the app is in the background). Nothing is applied before the user agrees.
-- **Trust.** The user can choose "Always allow" for an app. Trust is bound to the app's signing certificate and to a
-  hash of the overrides it was allowed with: the same overrides pass silently, **any new or changed overrides ask again**.
-  Deep links and browsers are never trustable (Android cannot say which page opened the link).
+- **Trust.** The user can choose "Always allow" for an app (only offered for explicit intents from verified native
+  apps, bound to the app's signing certificate). Such an app is **never asked again when it changes settings**: new or
+  changed `overrides` are applied without a prompt (and, at level 3, so are `overridesUri` and `assets`).
+  Deep links and browsers are never trustable (Android cannot say which page opened the link). Each app's requests and
+  the decisions made are written to its activity log (Access permissions tab).
 - **Refused when** Professional mode (hand-written `config.json`) is on, or the generated config is invalid.
 - **Temporary.** Merged settings, the config, exclude list and bypass-interface file are written to a RAM/cache
   override dir only (root: tmpfs under `/dev`; non-root: app cache). The user's files are never touched. Ending the
@@ -193,6 +203,61 @@ Routing rules pointing at saved nodes or policy groups are also refused.
 
 ## 6. Tips for integrators
 
-- Send the smallest set of overrides you need; large or changing overrides mean more confirmation prompts.
+- Send the smallest set of overrides you need: unless the user chose "Always allow" for your app, every request is confirmed, and a short list is easier to read in that dialog.
 - Pass your own package in `exclude` when your app talks to a server on the same device, to avoid a traffic loop.
 - Check the result through the status banner / notification; the request itself returns nothing.
+
+## 7. API level 3 (apps only)
+
+`api.level >= 3` when the features `overrides_unlimited`, `overrides_uri`, `custom_assets` and `connect_policygroup`
+are present (test `getInfo`, never the app version). Everything above keeps working unchanged.
+
+### 7.1 No limit on rules and hosts
+
+`routing.rules` and `hosts.entries` take any number of entries. A rule's `domain` / `ip` may be a JSON array, and a
+rule may carry `sourceIP`, `sourcePort` and `process` (3.4). What remains is a ceiling in bytes (reported in
+`getInfo` as `api.limits`):
+
+| Where the overrides travel | Ceiling |
+|---|---|
+| `overrides` extra / deep link | 256 KB of JSON |
+| `overridesUri` (file) | 64 MB of JSON |
+
+Only invalid entries are dropped (an `outboundTag` other than `proxy` / `direct` / `block`, a malformed domain or
+address), never because a list is long.
+
+### 7.2 `overridesUri`: the overrides in a file
+
+A `content://` URI of a file with the same JSON as `overrides`; it **replaces** that extra. Every URI must also be in the
+intent's `ClipData` with `FLAG_GRANT_READ_URI_PERMISSION`, and the request is sent with `startActivity` or
+`sendBroadcast`. A link or a browser cannot use it, and neither can a shell (it cannot grant URIs).
+
+```java
+Uri ov = FileProvider.getUriForFile(this, getPackageName() + ".files", overridesJsonFile);
+Intent i = new Intent("com.huskydg.magicv2ray.action.CONNECT").setPackage("com.huskydg.magicv2ray")
+        .putExtra("uri", "freedom://localhost")          // optional
+        .putExtra("overridesUri", ov.toString())
+        .setClipData(ClipData.newRawUri("mv", ov))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+startActivity(i);
+```
+
+### 7.3 `assets`: custom `.dat` databases
+
+`[{"name":"geoip.dat","uri":"content://..."}, ...]`. `name` is a bare file name ending in `.dat`
+(letters, digits, `.`, `_`, `-`). Files you do not send keep working: the engine sees your `assets` first and the
+user's own databases for every other name. A file is **replaced, not merged**: your `geosite.dat` is used instead of
+the user's for every `geosite:` rule, including the user's own. At most 32 files, 256 MB each, 512 MB together; each
+file is checked on arrival (it must look like a geo database). The confirmation dialog lists each file with its size
+and the start of its SHA-256. A request waits at most 10 minutes; deny, an error or a timeout deletes the files at
+once, and disconnecting, a reboot or a crash removes them from the session directory (never written to the user's
+data or `location_assets`). Same URI grant rules as 7.2.
+
+### 7.4 `policygroup://`
+
+`policygroup://localhost/?type=<random|roundRobin|leastPing|leastLoad>&members=<urlencode(JSON array)>`: 2 to 256
+members (`vless://`, `trojan://`, `ss://` ... or `nodeid://<id>`, which follows the same rules as in a chain).
+Members cannot be a `chain://`, `freedom://` or another group. `leastPing` / `leastLoad` start Xray's observatory
+(probes of `https://www.google.com/generate_204`). The group exists for this session only and is never saved.
+
+This example app uses 7.1 and 7.2 (the "Magic AdBlock" button).
