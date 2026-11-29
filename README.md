@@ -22,6 +22,80 @@ It is deliberately small, so you can copy the parts you need: [`MagicV2Ray.java`
 is the whole client side of the API, [`NodePicker.java`](app/src/main/java/com/example/magicv2raydeeplink/NodePicker.java)
 is the "which node?" decision (plain Java, unit-tested on the host).
 
+## Why use the Magic V2Ray API instead of your own `VpnService` + xray-core config?
+
+The obvious alternative is to build the VPN yourself: extend `VpnService`, bundle xray-core, generate a `config.json`,
+bridge the TUN file descriptor to the core (tun2socks or Xray's own tun inbound), and ship all of it in your APK.
+For an app whose real goal is "change a few network settings for a while" (here: DNS over HTTPS, or an ad-block
+list), that is a lot of machinery. Delegating to Magic V2Ray removes it:
+
+**1. Far less code and far less to maintain.**
+This whole example has no `VpnService`, no native library, no config generator and no network code. The client is
+one file ([`MagicV2Ray.java`](app/src/main/java/com/example/magicv2raydeeplink/MagicV2Ray.java)) and the "config" is
+one line of JSON ([`DnsOverrides.java`](app/src/main/java/com/example/magicv2raydeeplink/DnsOverrides.java)).
+Xray's config format changes between releases, and so do Android's VPN rules; with the API, Magic V2Ray follows
+those changes, not your app.
+
+**2. No VPN permission, no dangerous permissions, a smaller APK.**
+The manifest declares no permission at all, only `<queries>` for package visibility. The app never owns the VPN slot,
+never shows the system "VPN connection request" dialog, needs no foreground service or persistent notification of
+its own, and does not bundle xray-core binaries for every ABI. It also has no network access, so there is nothing
+for the user to audit on that side.
+
+**3. It cooperates with the user's VPN instead of fighting it.**
+Android allows one active VPN at a time. A self-made `VpnService` would kick out the user's existing VPN (or be
+kicked out by it). With the API the user's setup stays the single VPN, and the app asks for a *temporary change* on
+top of it: "keep the node I am using now, but use DoH DNS" or "add this block list". Your routing rules, hosts and
+exclude list stay in force, and disconnecting brings the previous node and settings back. Re-implementing that
+"layer on top of whatever is running" behaviour yourself would mean owning the user's node list and settings too.
+
+**4. It reuses the user's node without ever seeing their credentials.**
+Through `getActiveNode` and `nodeid://<id>` the app can say "use the node that is connected right now" without
+learning its server address, UUID or password (the default *anonymous* level only reveals an opaque id, and the user
+must grant access first). A standalone app would have to ask the user to paste or import their server links and
+then store those secrets, which is a bigger privacy and security burden for both sides.
+
+**5. The user stays in control, and the change is temporary.**
+Every request is confirmed in Magic V2Ray (who asks, which node, what changes), and the user may choose
+*Always allow* per app, bound to the app's signing certificate. Overrides are applied to a copy of the settings,
+never saved, deleted on disconnect, and never survive a reboot. Only whitelisted keys of the right type are accepted
+(`ExternalSession.sanitizeOverrides`); things such as `exposeSocks*` or routing to the user's saved nodes are
+refused. Your app cannot silently reconfigure the device, which makes it easier for users to trust.
+
+**6. Safer by construction than a self-made config.**
+Hand-writing xray-core JSON invites mistakes that silently break connectivity or leak traffic (wrong DNS routing,
+loops, missing `bypass`/`exclude` for the app itself, IPv6 leaks). The API accepts a small set of validated options
+and Magic V2Ray generates and checks the real config, refusing the session if the result is invalid. The old
+version of this example had to run a local SOCKS5 server and rewrite port 53 to 9.9.9.9; the traffic-loop risk that
+came with it (hence the old `exclude` parameter) is gone, because Xray's own DNS module does the job.
+
+**7. Capabilities that are hard to rebuild.**
+Level 3 gives you things a small app would find costly to implement alone: block lists of tens of thousands of
+domains passed as a file (`overridesUri`, up to 64 MB) with Xray's routing doing the matching, custom `geoip.dat` /
+`geosite.dat` for the session, per-app routing with `process`, `sourceIP` / `sourcePort` rules and balanced
+`policygroup://` nodes. Root and non-root modes, the Quick Settings tile, the notification and the state events
+(`STATE_CHANGED`) come with Magic V2Ray too.
+
+**8. A faster path to a working feature.**
+The flow is: check `info`, pick a node, send one `CONNECT` intent. You can prototype in an afternoon and spend your
+time on what makes your app different, rather than on VPN plumbing, battery behaviour, reconnect logic and
+per-device quirks.
+
+### When you should still build your own
+
+The API is not the right tool in every case. Prefer your own `VpnService` + xray-core when:
+
+- you need a **different core, a custom protocol or a fully hand-written `config.json`** (Magic V2Ray's
+  *Professional mode* owns that, and refuses sessions with overrides);
+- you need **a setting that is not whitelisted**, or full control over the TUN device, MTU strategy and lifecycle;
+- your product must **work on its own**, without asking the user to install another app (the API requires Magic V2Ray
+  to be installed, at a level that supports what you use: check `Info.apiLevel` and the features);
+- you need to **run unattended** with no confirmation: every session is confirmed unless the user picks *Always
+  allow*, and deep links are never trustable;
+- you want your **own branding, UX and update channel** for the whole VPN experience.
+
+In short: if your app *customises* a VPN session, use the API; if your app *is* the VPN, build your own.
+
 ## How it works
 
 1. **Which node?** (API level 2) The app calls `getActiveNode`:
