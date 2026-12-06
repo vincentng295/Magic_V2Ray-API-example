@@ -24,7 +24,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 
 /**
- * THE WHOLE CLIENT SIDE of the Magic V2Ray external API (levels 2 and 3), in one file. Copy this class into your own app.
+ * THE WHOLE CLIENT SIDE of the Magic V2Ray external API (levels 2, 3 and 4), in one file. Copy this class into your own app.
  * (Everything an AI assistant or another developer needs to call the API is described here.)
  *
  * <h2>What Magic V2Ray offers</h2>
@@ -47,6 +47,10 @@ import java.nio.charset.StandardCharsets;
  *  9. Custom .dat files    extra assets = [{name, uri}] : geoip.dat / geosite.dat /   yes (API level 3,
  *                          ext:*.dat for the length of the session                    apps only)
  * 10. Policy group node    uri policygroup://localhost/?type=..&amp;members=...          yes (API level 3)
+ * 11. Custom outbounds     overrides.routing.outbounds = [{name, uri}]: extra nodes   yes (API level 4)
+ *                          the request defines itself; rules target them by name
+ * 12. DNS for outbound      overrides.traffic.dnsOutboundDomain: the DNS servers that  yes (API level 4)
+ *     domains               resolve the address an outbound dials
  * </pre>
  *
  * <h2>Level 3 in one paragraph</h2>
@@ -56,6 +60,25 @@ import java.nio.charset.StandardCharsets;
  * grant: every URI must be in the intent's {@code ClipData} with {@code FLAG_GRANT_READ_URI_PERMISSION}
  * ({@link #connectWithFiles} does that). A deep link or a shell cannot grant URIs, so files work with an intent
  * (or a broadcast) only. {@code overridesUri} replaces the {@code overrides} extra.
+ *
+ * <h2>Level 4 in one paragraph</h2>
+ * {@code api.level >= 4} (features {@link #FEATURE_CUSTOM_OUTBOUNDS}, {@link #FEATURE_DNS_OUTBOUND_DOMAIN}) adds two
+ * things, both inside {@code overrides}, so they travel like any other override (intent text, file, deep link):
+ * <ul>
+ *   <li>{@code routing.outbounds}: up to {@code api.customOutbounds.max} (64) extra outbounds
+ *       {@code {name, uri}} that exist only for this request's routing rules. {@code name} is 1 to 32 characters of
+ *       {@code A-Za-z0-9_.-} ({@code proxy}, {@code direct}, {@code block} are reserved, any case); {@code uri} is a
+ *       node link, {@code freedom://localhost} or a {@code chain://} of node links, never {@code nodeid://} (also not
+ *       as a hop) and never {@code policygroup://}. A rule's {@code outboundTag} may then be that name. They are
+ *       independent of the user's nodes, never saved, and gone when the session ends. A rule whose tag is not defined
+ *       in the same request is dropped, and an outbound no enabled rule uses is not added to the engine.</li>
+ *   <li>{@code traffic.dnsOutboundDomain}: a string (max 2000) of DNS servers separated by commas or spaces,
+ *       {@code localdns} = the device's resolvers. Used only to resolve the address an outbound dials, never an
+ *       app's own queries.</li>
+ * </ul>
+ * Test {@link Info#supportsCustomOutbounds()} first: an older Magic V2Ray would drop {@code routing.outbounds}
+ * silently, and every rule that targets a custom name with it, so the session would connect without your routing.
+ * See {@link CustomOutboundOverrides} and {@link #connectByIntent(Activity, String, String, String)}.
  *
  * <h2>The rules you must know</h2>
  * <ol>
@@ -142,6 +165,9 @@ final class MagicV2Ray {
     static final String FEATURE_OVERRIDES_URI = "overrides_uri";
     static final String FEATURE_CUSTOM_ASSETS = "custom_assets";
     static final String FEATURE_CONNECT_POLICYGROUP = "connect_policygroup";
+    /** API level 4. */
+    static final String FEATURE_CUSTOM_OUTBOUNDS = "custom_outbounds";
+    static final String FEATURE_DNS_OUTBOUND_DOMAIN = "dns_outbound_domain";
 
     /** Extras of the connect intent added by API level 3. */
     static final String EXTRA_OVERRIDES_URI = "overridesUri";
@@ -199,6 +225,31 @@ final class MagicV2Ray {
             JSONObject api = raw.optJSONObject("api");
             JSONObject l = api == null ? null : api.optJSONObject("limits");
             return l == null ? "" : l.optString(key);
+        }
+
+        /** True when {@code overrides.routing.outbounds} is understood: API level 4 and feature {@code custom_outbounds}. */
+        boolean supportsCustomOutbounds() {
+            return apiLevel >= 4 && has(FEATURE_CUSTOM_OUTBOUNDS);
+        }
+
+        /** True when {@code overrides.traffic.dnsOutboundDomain} is understood (API level 4). */
+        boolean supportsDnsOutboundDomain() {
+            return apiLevel >= 4 && has(FEATURE_DNS_OUTBOUND_DOMAIN);
+        }
+
+        /** {@code api.customOutbounds.<key>} of the answer ({@code max}, {@code namePattern}), "" if unknown. */
+        String customOutbounds(String key) {
+            JSONObject api = raw.optJSONObject("api");
+            JSONObject l = api == null ? null : api.optJSONObject("customOutbounds");
+            return l == null ? "" : l.optString(key);
+        }
+
+        /** One line about the level 4 features, e.g. "API level 4: custom outbounds (max 64), dnsOutboundDomain". */
+        String level4() {
+            if (apiLevel < 4) return "API level 4 features: not available";
+            String max = customOutbounds("max");
+            return "API level 4: custom outbounds" + (max.isEmpty() ? "" : " (max " + max + ")")
+                    + (has(FEATURE_DNS_OUTBOUND_DOMAIN) ? ", dnsOutboundDomain" : "");
         }
 
         /** One line about the level 3 features, e.g. "API 3: overridesUri (max 64 MB), assets, policygroup". */
@@ -461,11 +512,23 @@ final class MagicV2Ray {
      * @param name label shown in Magic V2Ray (status chip, notification) and reported back as {@code sessionName}
      */
     static boolean connectByIntent(Activity a, String uri, String name) {
+        return connectByIntent(a, uri, name, DnsOverrides.JSON);
+    }
+
+    /**
+     * Same, with the overrides of your choice (API level 4 example: {@link CustomOutboundOverrides#json(String)}).
+     * The JSON may be up to 256 KB; for more, put it in a file and use {@link #connectWithFiles}.
+     * Custom outbounds (API level 4) go through here or through the file: test {@link Info#supportsCustomOutbounds()}
+     * first. Not for a deep link of a website: the node of an outbound is a secret you should not put in a URL.
+     *
+     * @param overridesJson the {@code overrides} JSON text, sent as the extra {@code overrides}
+     */
+    static boolean connectByIntent(Activity a, String uri, String name, String overridesJson) {
         Intent i = new Intent(ACTION_CONNECT)
                 .setPackage(PKG)
                 .putExtra("name", name)
                 // Intent / broadcast: the extra is the JSON text itself.
-                .putExtra("overrides", DnsOverrides.JSON);
+                .putExtra("overrides", overridesJson);
         // No local server any more, so nothing has to be kept out of the VPN (no "exclude" extra).
         if (uri != null) i.putExtra("uri", uri);
         return start(a, i);

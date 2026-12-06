@@ -1,6 +1,6 @@
 # magic-dns-rewrite
 
-An example Android app for the **connect API (levels 2 and 3) of [Magic V2Ray](https://github.com/vincentng295/Magic_V2Ray)**.
+An example Android app for the **connect API (levels 2, 3 and 4) of [Magic V2Ray](https://github.com/vincentng295/Magic_V2Ray)**.
 
 It asks Magic V2Ray for a temporary session that
 
@@ -8,7 +8,8 @@ It asks Magic V2Ray for a temporary session that
   node) when nothing is connected, and
 - turns **Hijack DNS on** and sets the **Proxy DNS to `https://9.9.9.9/dns-query`** (Quad9 over HTTPS).
 
-Level 3 adds a second flow, **Magic AdBlock** (see [API level 3: Magic AdBlock](#api-level-3-magic-adblock)).
+Level 3 adds a second flow, **Magic AdBlock** (see [API level 3: Magic AdBlock](#api-level-3-magic-adblock)), and level 4 a
+third one, **Magic Work Route** (see [API level 4: Magic Work Route](#api-level-4-magic-work-route)).
 
 There is **no local proxy any more**: the old version ran a SOCKS5 server and rewrote port 53 to 9.9.9.9. Now Xray's own
 DNS module does that job, and the app only talks to Magic V2Ray (it needs no permission and no network of its own).
@@ -73,7 +74,8 @@ came with it (hence the old `exclude` parameter) is gone, because Xray's own DNS
 Level 3 gives you things a small app would find costly to implement alone: block lists of tens of thousands of
 domains passed as a file (`overridesUri`, up to 64 MB) with Xray's routing doing the matching, custom `geoip.dat` /
 `geosite.dat` for the session, per-app routing with `process`, `sourceIP` / `sourcePort` rules and balanced
-`policygroup://` nodes. Root and non-root modes, the Quick Settings tile, the notification and the state events
+`policygroup://` nodes. Level 4 adds **custom outbounds** (extra nodes defined by the request, used by its own routing
+rules, never mixed with the user's nodes) and the DNS servers that resolve their addresses. Root and non-root modes, the Quick Settings tile, the notification and the state events
 (`STATE_CHANGED`) come with Magic V2Ray too.
 
 **8. A faster path to a working feature.**
@@ -167,6 +169,44 @@ Other level 3 parts that `MagicV2Ray.java` already supports on the client side: 
 extra) and the `Info.limit(...)` readout. `policygroup://`, `process`, `sourceIP` and `sourcePort` are described in
 [overrides_api.md](./overrides_api.md#7-api-level-3-apps-only).
 
+## API level 4: Magic Work Route
+
+The fourth button keeps the node in use for everything, and sends a few domains through **another server that the request
+itself defines**: a *custom outbound*. You type its node link in the text field above the button.
+
+```json
+{ "traffic": { "dnsOutboundDomain": "localdns, https://one.one.one.one/dns-query, 1.1.1.1" },
+  "routing": { "mode": "prepend",
+               "outbounds": [ { "name": "work", "uri": "vless://...@work.example.com:443?...#Work" } ],
+               "rules":     [ { "domain": ["geosite:google", "domain:github.com"], "outboundTag": "work",
+                                "remarks": "Magic Work Route" } ] } }
+```
+
+What it shows of level 4:
+
+- **`routing.outbounds`.** `{name, uri}` entries (up to 64) that exist only for this request's rules. A rule reaches one by
+  its `name` as `outboundTag`, next to `proxy`, `direct` and `block`. `name` is 1 to 32 characters of `A-Za-z0-9_.-`
+  (`proxy`, `direct`, `block` are reserved, any case); `uri` is a node link, `freedom://localhost` or a `chain://` of node
+  links, **never** `nodeid://` (also not as a hop) and never `policygroup://`.
+- **Not the node of the connection.** The node chosen by `NodePicker` (the one in use, else `freedom://localhost`) stays
+  `proxy`; the custom outbound is only an extra target. It is independent of the user's nodes: never saved, never listed in
+  Magic V2Ray, and gone when the session ends. A rule that targets a name nobody defined is dropped.
+- **`traffic.dnsOutboundDomain`.** The DNS servers used *only* to resolve the address an outbound dials (the custom
+  outbound's own domain here), never an app's queries. `localdns` means the device's own resolvers.
+- **Level check.** The app tests `Info.supportsCustomOutbounds()` (`api.level >= 4` and feature `custom_outbounds`) first:
+  an older Magic V2Ray drops `routing.outbounds` **silently**, and with it the rule, so it would connect with none of this
+  routing. `Info.level4()` shows `api.customOutbounds.max` in the status line.
+- **Validation on the client too.** [`CustomOutboundOverrides`](app/src/main/java/com/example/magicv2raydeeplink/CustomOutboundOverrides.java)
+  checks the name and the uri with the same rules as Magic V2Ray before it sends anything (and escapes the uri in the
+  JSON), so a request is not half-dropped on the other side. It is plain Java, tested on the host.
+- **The server is a secret.** The app logs only the scheme (`vless://...`), the confirmation dialog in Magic V2Ray shows the
+  plaintext warning for each custom outbound, and the request goes by **intent only**: do not put a node link in a deep link.
+- The JSON is small, so it travels as the `overrides` extra. A real setup with many outbounds or rules can use
+  `overridesUri` (level 3) exactly like the AdBlock button: `outbounds` is just another key of the same JSON.
+
+To change what is routed, edit `CustomOutboundOverrides.DOMAINS` (Xray matcher syntax: `geosite:...`, `domain:...`, ...);
+rules can also use `process` (packages), `ip`, `sourceIP` and `sourcePort`, see [overrides_api.md](./overrides_api.md#8-api-level-4).
+
 ## Knowing when Magic V2Ray disconnects
 
 Magic V2Ray can end the session without this app doing anything (the user taps Disconnect there or in the Quick Settings
@@ -183,16 +223,18 @@ or an AI assistant, can reuse the client in a different app.
 
 ## Usage
 
-1. Install a Magic V2Ray with API level 2 (`api.features` has `nodes` and `connect_freedom`; level 3 with `overrides_uri` for the block list) and this app.
+1. Install a Magic V2Ray with API level 2 (`api.features` has `nodes` and `connect_freedom`; level 3 with `overrides_uri` for the block list; level 4 with `custom_outbounds` for the work route) and this app.
 2. Open this app and tap **Connect (intent)**. The first time, allow it to read your nodes in Magic V2Ray.
 3. Confirm the session in Magic V2Ray. The log shows the choice, e.g. `active node: selected "My server" -> nodeid://k3x...`
    or `active node: not connected -> freedom://localhost`.
 4. For the block list, tap **Connect + block list (API 3, file)** instead. The log shows how many domains were read and the size of the file.
-5. Tap **Disconnect** when you are done, or disconnect inside Magic V2Ray.
+5. For the work route, paste a node link (`vless://`, `trojan://`, `ss://`, `chain://` ...) in the text field and tap **Connect + custom outbound (API 4)**. The log shows the scheme of the outbound and the domains routed to it, never the server.
+6. Tap **Disconnect** when you are done, or disconnect inside Magic V2Ray.
 
 ### Things to know
 
 - **Level 3 for the block list.** Magic V2Ray older than level 3 has no `overrides_uri`: the button logs that and sends nothing.
+- **Level 4 for the work route.** Magic V2Ray older than level 4 has no `custom_outbounds`: the button logs that and sends nothing (an older one would drop the outbound and the rule without a word).
 - **Level 2 for the node choice.** An older Magic V2Ray (level 0 or 1) cannot say which node is in use: the app falls back
   as described above. One without `overrides` ignores the extra and connects with its own settings.
 - **`freedom://localhost`** is Xray as a pure router: nothing goes through a proxy, your routing rules still apply, and the
@@ -205,7 +247,7 @@ or an AI assistant, can reuse the client in a different app.
 ## Build
 
 ```sh
-./build.sh --test    # host tests (node choice, overrides JSON): needs a JDK only
+./build.sh --test    # host tests (node choice, overrides JSON, custom outbounds): needs a JDK only
 ./build.sh           # tests + release APK in dist/ (needs the Android SDK and Gradle 8.7+, or ./gradlew)
 ./build.sh --debug   # debug APK
 ```
@@ -225,13 +267,15 @@ the APK is signed with the debug key.
 
 | File | What it does |
 |---|---|
-| `MagicV2Ray.java` | The whole client of the API: connect (`uri` optional, `overrides`) / disconnect, info, state, active node + node access request, state-event listener; documented for reuse |
+| `MagicV2Ray.java` | The whole client of the API (levels 2 to 4): connect (`uri` optional, `overrides`) / disconnect, info, state, active node + node access request, state-event listener; documented for reuse |
 | `NodePicker.java` | The node choice: the connected node, else `freedom://localhost`; the fallback without permission; no Android dependency |
+| `CustomOutboundOverrides.java` | The level 4 `overrides` JSON: one custom outbound (`routing.outbounds`), a rule that targets it by name and `traffic.dnsOutboundDomain`; validates the name and uri like Magic V2Ray; no Android dependency |
 | `BlockListOverrides.java` | The level 3 `overrides` JSON: a block list as one prepended `block` rule, parser for hosts / plain / `||domain^` lines, streamed to a `Writer`; no Android dependency |
 | `DnsOverrides.java` | The `overrides` JSON: Hijack DNS on, Proxy DNS `https://9.9.9.9/dns-query`; no Android dependency |
 | `MainActivity.java` | Shows Magic V2Ray's info, resolves the node (asking for permission once), calls Magic V2Ray with the overrides, logs state events |
 | `tests/NodePickerTest.java` | Host-side tests of the node choice, run by `./build.sh --test` and by CI |
 | `tests/BlockListOverridesTest.java` | Host-side tests of the line parser, the exact JSON, and that 60,000 domains need the file |
+| `tests/CustomOutboundOverridesTest.java` | Host-side tests of the name / uri rules (reserved names, `nodeid://`, `policygroup://`, length), the exact JSON and its escaping |
 | `tests/DnsOverridesTest.java` | Host-side check of the overrides JSON (balanced, exact keys, nothing else) |
 
 ## License

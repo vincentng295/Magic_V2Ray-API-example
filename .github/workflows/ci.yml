@@ -31,7 +31,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # NodePicker and DnsOverrides have no Android dependency: tested with plain javac + java,
+      # NodePicker, DnsOverrides, BlockListOverrides and CustomOutboundOverrides have no Android dependency: tested with plain javac + java,
       # no emulator and no Android SDK.
       - name: Run tests
         run: bash build.sh --test

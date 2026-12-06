@@ -2,9 +2,9 @@
 
 Lets another app (or a web page) start a **temporary session**: connect to a node and/or change settings
 for the duration of that session only. The user's saved nodes, settings, exclude list and hosts are never
-modified. This file summarises the **Control API of Magic V2Ray up to API level 3**; the source of truth is
+modified. This file summarises the **Control API of Magic V2Ray up to API level 4**; the source of truth is
 `docs/API.md` of the Magic V2Ray app (`ExternalSession.sanitizeOverrides`, `ExternalAssets`). Level 3 is described in
-section 7.
+section 7, level 4 in section 8.
 
 ## 1. Ways to send a request
 
@@ -117,6 +117,7 @@ If the whole JSON is invalid / not decodable, all overrides are discarded.
 | `directDnsDomains` | string, max 8000 |
 | `dnsDisableCache`, `dnsServeStale`, `dnsDisableFallback`, `dnsDisableFallbackIfMatch`, `dnsParallelQuery`, `dnsUseSystemHosts` | boolean |
 | `dnsServeExpiredTTL` | integer 0–86400 |
+| `dnsOutboundDomain` | **Level 4.** string, max 2000: the DNS servers that resolve the address an outbound dials (see 8.2). Comma or space separated, `localdns` = the device's resolvers |
 
 ### 3.2 `network` (same keys as the Network settings tab)
 
@@ -150,6 +151,7 @@ The top-level `exclude` request parameter (section 1) is a separate, smaller lis
 | Key | Notes |
 |---|---|
 | `domainStrategy` | `AsIs` \| `IPIfNonMatch` \| `IPOnDemand` |
+| `outbounds` | **Level 4.** Array of `{name, uri}`: up to 64 extra outbounds that this request defines for its own rules, see 8.1 |
 | `rules` | Array. Max 500 rules up to API level 2; **unlimited from level 3** (only the byte ceiling of the channel applies). |
 | `mode` | `"prepend"` = rules go before the user's rules; anything else = `"replace"` (**default**). Only used when `rules` is present. |
 
@@ -157,7 +159,7 @@ Rule fields (all strings unless noted; control characters stripped):
 
 | Field | Max length | Notes |
 |---|---|---|
-| `outboundTag` | 16 | **Only `proxy`, `direct`, `block`.** A rule with any other tag (saved nodes, policy groups) is dropped: those belong to the user. |
+| `outboundTag` | 64 | `proxy`, `direct`, `block` or, from level 4, the `name` of an entry of `routing.outbounds` **in the same request**. A rule with any other tag (the user's saved nodes, policy groups, a name nobody defined) is dropped: those belong to the user. |
 | `domain` | 4000 | Xray matcher syntax, e.g. `geosite:google`, `domain:example.com`. From level 3 also a **JSON array of strings** |
 | `ip` | 4000 | e.g. `geoip:private`, CIDR. From level 3 also a JSON array of strings |
 | `sourceIP` | | **Level 3.** Where the connection comes from: IPs / CIDRs, comma separated string or JSON array (e.g. the clients of your hotspot) |
@@ -181,7 +183,8 @@ Domain pattern: `[A-Za-z0-9*_.-]{1,253}`.
 ## 4. NOT overridable (dropped even if sent)
 
 `exposeSocks*` (would open a LAN proxy), `proMode`, `shizukuShare*`, language / theme, and every key not listed above.
-Routing rules pointing at saved nodes or policy groups are also refused.
+Routing rules pointing at saved nodes or policy groups are also refused, and so is a custom outbound that refers to the
+user's nodes (`nodeid://`, also as a hop of a chain).
 
 ## 5. Behaviour and security
 
@@ -223,8 +226,8 @@ rule may carry `sourceIP`, `sourcePort` and `process` (3.4). What remains is a c
 | `overrides` extra / deep link | 256 KB of JSON |
 | `overridesUri` (file) | 64 MB of JSON |
 
-Only invalid entries are dropped (an `outboundTag` other than `proxy` / `direct` / `block`, a malformed domain or
-address), never because a list is long.
+Only invalid entries are dropped (an `outboundTag` that is neither built in nor defined by the request, a malformed
+domain or address), never because a list is long.
 
 ### 7.2 `overridesUri`: the overrides in a file
 
@@ -260,4 +263,75 @@ members (`vless://`, `trojan://`, `ss://` ... or `nodeid://<id>`, which follows 
 Members cannot be a `chain://`, `freedom://` or another group. `leastPing` / `leastLoad` start Xray's observatory
 (probes of `https://www.google.com/generate_204`). The group exists for this session only and is never saved.
 
-This example app uses 7.1 and 7.2 (the "Magic AdBlock" button).
+## 8. API level 4
+
+`api.level >= 4` when the features `custom_outbounds` and `dns_outbound_domain` are present (test `getInfo`, never the
+app version). Everything above keeps working unchanged. `getInfo` also reports the limits of custom outbounds:
+
+```json
+"customOutbounds": { "max": 64, "namePattern": "^[A-Za-z0-9_.-]{1,32}$", "reserved": ["proxy", "direct", "block"] }
+```
+
+An older Magic V2Ray **drops `routing.outbounds` without an error**, and with it every rule that targets a custom name,
+so it would connect without your routing. Always test the level (or the feature) before you send it.
+
+### 8.1 `overrides.routing.outbounds`: your own outbounds for routing rules
+
+```json
+{ "routing": { "mode": "prepend",
+    "outbounds": [ { "name": "work",   "uri": "vless://...@work.example.com:443?security=reality&...#Work" },
+                   { "name": "bridge", "uri": "chain://localhost/?hopList=<urlencode(JSON array of node uris)>" },
+                   { "name": "local",  "uri": "freedom://localhost" } ],
+    "rules": [ { "domain": ["geosite:google"], "outboundTag": "work" },
+               { "process": ["com.example.app"], "outboundTag": "bridge" } ] } }
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | 1 to 32 characters of `A-Z a-z 0-9 _ . -`. `proxy`, `direct` and `block` (any case) are reserved. A repeated name is ignored. |
+| `uri` | A node uri (`vless://`, `trojan://`, `ss://` ...), `freedom://localhost` or a `chain://` of node uris. **Not** `nodeid://` (also not as a hop of a chain) and **not** `policygroup://`. No whitespace. Max 8192 characters (a chain: 128 KB). |
+
+- **The node of the connection is a different thing.** `uri` of the request is what `proxy` means; a custom outbound is
+  reachable only by the rules of the same request, by its name. Typical use: keep the user's node for everything and send
+  a few domains or apps through another server (or through `freedom://localhost` at the end of a chain).
+- **Independent of the user's nodes.** A custom outbound lives in a namespace of its own: its name can never hit a node
+  or policy group of the user (even one with the same name) and it cannot refer to the user's nodes. It is never saved,
+  never listed among the user's nodes and is gone when the session ends.
+- Up to 64 per request. A rule whose `outboundTag` is neither built in nor defined in the same request is dropped. An
+  outbound that no enabled rule uses is not added to the engine config.
+- **Secrets.** The server address and credentials are written only to the session's engine config; the session log keeps
+  the name and the scheme. The confirmation dialog repeats the plaintext VLESS / Trojan warning for each custom outbound.
+  Do not log the uri in your own app either, and do not put it in a deep link (it would end up in history and in other
+  apps' logs): use the intent, or the file (`overridesUri`) for a long list.
+
+### 8.2 `overrides.traffic.dnsOutboundDomain`
+
+```json
+{ "traffic": { "dnsOutboundDomain": "localdns, https://one.one.one.one/dns-query, 1.1.1.1" } }
+```
+
+The DNS servers used **only** to resolve the address an outbound is about to dial: the node's own domain, a chain hop,
+a custom outbound of 8.1. App queries never use it. It is the same value as "DNS domain outbound" in the DNS settings of
+Magic V2Ray, so it also drives the lookup it does before it connects. A string of up to 2000 characters, entries
+separated by commas or spaces; `localdns` means the device's own resolvers. Empty or omitted keeps the user's setting,
+which is never changed.
+
+### 8.3 Sending it
+
+```java
+JSONObject ov = new JSONObject()
+    .put("traffic", new JSONObject().put("dnsOutboundDomain", "localdns, 1.1.1.1"))
+    .put("routing", new JSONObject()
+        .put("mode", "prepend")
+        .put("outbounds", new JSONArray().put(new JSONObject().put("name", "work").put("uri", nodeUri)))
+        .put("rules", new JSONArray().put(new JSONObject()
+            .put("domain", new JSONArray().put("geosite:google")).put("outboundTag", "work"))));
+
+startActivity(new Intent("com.huskydg.magicv2ray.action.CONNECT").setPackage("com.huskydg.magicv2ray")
+        .putExtra("overrides", ov.toString()));
+```
+
+The `routing` section shows in the confirmation like any other override; an app the user chose *Always allow* for is
+not asked again.
+
+This example app uses 7.1 and 7.2 (the "Magic AdBlock" button) and 8 (the "Magic Work Route" button).
